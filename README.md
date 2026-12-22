@@ -1,62 +1,77 @@
-# Station Borealis: reference solution
+# Station Borealis
 
-Twelve devices form a polar research station: an STP switch triangle for the crew, a science lab
-reachable over fibre with a radio backup, DHCP and DNS, and a satellite link to headquarters
-with NAT, port forwarding and a firewall around the lab.
+This is the completed lab. All configuration loads from the `.startup` files and device folders.
 
-## Run
+## Run it
     docker build -t telkom_labor -f telkom_labor.dockerfile .
-    kathara lstart
-    kathara connect crew1      # any device name
-    kathara lclean             # stop
+    kathara lstart          # wait about a minute for STP and DHCP
+    kathara connect crew1
+    kathara lclean
 
-Wait about a minute for STP and DHCP. If a crew PC has no address, run `dhclient eth0` on it.
+## Mission 1: switching and addressing
+*Files: `sw1.startup`, `sw2.startup`, `sw3.startup`, and the `ip addr` lines elsewhere.*
 
-## Files
-- `lab.conf`, `*.startup`: topology and device configuration
-- `hub/etc/kea/`: DHCP server
-- `dns/etc/bind/`: the `station.lan` zone
-- `bonus/`: complete OSPF variant (run `kathara lstart` inside it)
+Each switch bridges eth0 to eth2 with STP on. Priorities fix the outcome: sw3 (4096) is root
+because it is next to the gateway, sw1 is 8192 and sw2 is 32768. On the sw1-sw2 link sw1 has
+the better bridge ID, so **sw2 eth0 is blocked**.
 
-## Check
-| On | Command | Expected |
-|---|---|---|
-| sw2 | `bridge link show` | eth0 blocking |
-| crew1 | `ip -br a; ip route` | address .100 to .150, gateway 10.20.1.1 |
-| crew1 | `dig +short data.station.lan @10.20.2.53` | 10.20.2.10 |
-| crew1 | `links http://data.station.lan` | status page |
-| crew1 | `ping -c2 10.20.2.10` | no reply (firewall) |
-| crew1 | `ping -c2 198.51.100.10` | replies (NAT) |
-| hq | `links http://203.0.113.2` | status page (port forward) |
-| hq | `ping -c2 10.20.2.10` | unreachable |
+Check on sw2: `bridge link show`
 
-## Report answers
-**STP.** Bridge priorities are set so the result is the same on every start: sw3 (4096) is root,
-as it is next to the gateway. sw1 (8192) and sw2 (32768) each reach the root directly. On the
-sw1-sw2 link sw1 has the better bridge ID, so sw2's eth0 is blocked.
+## Mission 2: DHCP
+*File: `hub/etc/kea/kea-dhcp4.conf`*
 
-**Failover.** Cut: `ip link set eth1 down` on hub and `ip link set eth0 down` on labgw.
-`traceroute -n -T -p 80 10.20.2.10` from crew1 then goes 10.20.1.1, 172.16.1.2, 172.16.2.2,
-10.20.2.10.
+Kea serves 10.20.1.100-150 on hub eth0 with gateway 10.20.1.1, DNS 10.20.2.53, search domain
+`station.lan` and leases of 1200 s (maximum 2400 s). Both crew PCs run `dhclient eth0`.
 
-Bringing the links up restores the connected subnet but not the static routes, which Linux
-removed when the interface went down. Traffic stays on the radio until you run:
+Check on crew1: `ip -br a; ip route`
+
+## Mission 3: routing and failover
+*Files: `hub.startup`, `labgw.startup`, `radio.startup`*
+
+hub and labgw each have two routes to the far network: fibre with metric 10, radio with
+metric 100. labgw has two default routes the same way. radio routes to both station networks
+and has a default route to hub, so replies to headquarters also survive a fibre cut.
+
+To cut the fibre, run `ip link set eth1 down` on hub and `ip link set eth0 down` on labgw.
+On crew1, `traceroute -n -T -p 80 10.20.2.10` then goes through 172.16.1.2 and 172.16.2.2.
+
+Bringing the links up does not restore the static routes, because Linux removed them. Re-add:
 
     hub:    ip route add 10.20.2.0/24 via 172.16.0.2 metric 10
     labgw:  ip route add 10.20.1.0/24 via 172.16.0.1 metric 10
     labgw:  ip route add default via 172.16.0.1 metric 10
 
-**A problem we hit.** With the fibre cut, hq could no longer open the status page although the
-crew could. The request reached data, but the reply to 198.51.100.10 died on radio, which only
-knew the station subnets. A default route on radio towards hub fixed it.
+## Mission 4: DNS
+*Files: `dns/etc/bind/named.conf.local`, `dns/etc/bind/db.station.lan`*
 
-## Testing
-The static solution was checked in Linux network namespaces, not in Kathara: STP, DHCP, DNS,
-firewall, NAT, port forwarding, failover and restore. A small Python web server stood in for
-Apache. The Docker image, the service startup lines and the OSPF bonus are untested.
+dns is authoritative for `station.lan`, with A records for hub, labgw, data and dns.
 
-## Bonus notes
-OSPF costs make the fibre (10) preferred over the radio (50 per hop). If only hub's end is
-taken down, expect hub to switch at once and labgw and radio to wait for the 40 s dead timer.
-This is the expected behaviour, not a measurement: time it and compare with static routes,
-where labgw keeps sending into the dead fibre indefinitely.
+Check on crew1: `dig +short data.station.lan @10.20.2.53` returns 10.20.2.10
+
+## Mission 5: NAT and port forwarding
+*Files: `hub.startup`, `data.startup`*
+
+hub masquerades 10.20.0.0/16 leaving eth3 and forwards TCP 80 on 203.0.113.2 to data, where
+Apache serves the status page. isp and hq have no routes to the private networks.
+
+Check on hq: `links http://203.0.113.2` shows the page; `ping 10.20.2.10` fails.
+
+## Mission 6: firewall
+*File: `labgw.startup`*
+
+Three FORWARD rules accept HTTP to data and DNS (UDP and TCP) to dns, then one drops all other
+crew traffic to the lab. An INPUT rule also blocks the crew from labgw's lab address. The rules
+match addresses, not interfaces, so they hold on fibre and radio.
+
+Check on crew1: `links http://10.20.2.10` works; `ping 10.20.2.10` gets no reply.
+
+## Bonus: OSPF
+*Folder: `bonus/` (run `kathara lstart` inside it)*
+
+OSPF replaces the static routes between hub, radio and labgw. The fibre costs 10 and each radio
+hop 50. hub advertises the default route. With only hub's end cut, expect labgw and radio to
+need up to the 40 s dead timer to switch.
+
+## Testing status
+Missions 1 to 6 were checked in a Linux network simulation, not in Kathara, with a Python web
+server in place of Apache. The Docker image, service startup lines and OSPF bonus are untested.
