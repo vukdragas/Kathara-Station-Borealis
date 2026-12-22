@@ -1,6 +1,6 @@
 # Station Borealis
 
-This is the completed lab. All configuration loads from the `.startup` files and device folders.
+All configuration loads from the `.startup` files and device folders.
 
 ## Run it
     docker build -t telkom_labor -f telkom_labor.dockerfile .
