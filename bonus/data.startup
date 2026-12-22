@@ -1,0 +1,4 @@
+ip addr add 10.20.2.10/24 dev eth0
+ip route add default via 10.20.2.1
+echo "<html><h1>Station Borealis</h1><p>All systems nominal.</p></html>" > /var/www/html/index.html
+systemctl start apache2

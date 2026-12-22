@@ -1,0 +1,4 @@
+zone "station.lan" {
+    type master;
+    file "/etc/bind/db.station.lan";
+};
